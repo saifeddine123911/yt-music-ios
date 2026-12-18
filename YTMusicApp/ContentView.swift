@@ -23,6 +23,38 @@ struct RootView: View {
     }
 }
 
+enum LibraryTab: String, CaseIterable, Identifiable {
+    case songs
+    case favorites
+    case playlists
+
+    var id: String {
+        rawValue
+    }
+
+    var title: String {
+        switch self {
+        case .songs:
+            return "Songs"
+        case .favorites:
+            return "Favorites"
+        case .playlists:
+            return "Playlists"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .songs:
+            return "music.note"
+        case .favorites:
+            return "heart.fill"
+        case .playlists:
+            return "music.note.list"
+        }
+    }
+}
+
 struct ContentView: View {
     let revealed: Bool
 
@@ -31,20 +63,32 @@ struct ContentView: View {
     @EnvironmentObject private var downloader: Downloader
     @Environment(\.scenePhase) private var scenePhase
     @Namespace private var playerSpace
+    @Namespace private var tabSpace
     @FocusState private var linkFocused: Bool
+    @StateObject private var searchModel = YouTubeSearchModel()
     @State private var link = ""
     @State private var search = ""
     @State private var message: String?
     @State private var showImporter = false
     @State private var expanded = false
     @State private var editing: Song?
+    @State private var tab: LibraryTab = .songs
+    @State private var openPlaylistID: String?
+    @State private var showSearch = false
+    @State private var showNewPlaylist = false
+    @State private var newPlaylistName = ""
+    @State private var songForNewPlaylist: Song?
+    @State private var renaming: Playlist?
+    @State private var renameText = ""
+    @State private var deleting: Playlist?
+    @State private var picking: Playlist?
+    @State private var reordering: Playlist?
+    @State private var toast: String?
+    @State private var toastToken = 0
 
-    private var filteredSongs: [Song] {
-        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty else { return library.songs }
-        return library.songs.filter {
-            $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query)
-        }
+    private var openPlaylist: Playlist? {
+        guard let openPlaylistID else { return nil }
+        return library.playlist(id: openPlaylistID)
     }
 
     private var greeting: String {
@@ -73,6 +117,40 @@ struct ContentView: View {
         )
     }
 
+    private var renameBinding: Binding<Bool> {
+        Binding(
+            get: { renaming != nil },
+            set: { shown in
+                if !shown {
+                    renaming = nil
+                }
+            }
+        )
+    }
+
+    private var deleteBinding: Binding<Bool> {
+        Binding(
+            get: { deleting != nil },
+            set: { shown in
+                if !shown {
+                    deleting = nil
+                }
+            }
+        )
+    }
+
+    private func filtered(_ list: [Song]) -> [Song] {
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return list }
+        return list.filter {
+            $0.title.localizedCaseInsensitiveContains(query) || $0.artist.localizedCaseInsensitiveContains(query)
+        }
+    }
+
+    private func countText(_ count: Int) -> String {
+        count == 1 ? "1 song" : "\(count) songs"
+    }
+
     var body: some View {
         ZStack(alignment: .bottom) {
             BrandBackdrop(animated: !expanded)
@@ -85,31 +163,63 @@ struct ContentView: View {
                     if !downloader.jobs.isEmpty {
                         downloadsSection
                     }
-                    songsHeader
-                        .reveal(revealed, delay: 0.16)
-                    if library.songs.isEmpty {
-                        emptyState
-                            .reveal(revealed, delay: 0.24)
-                    } else {
-                        ForEach(Array(filteredSongs.enumerated()), id: \.element.id) { index, song in
-                            songRow(song)
-                                .reveal(revealed, delay: 0.2 + min(Double(index), 10) * 0.05)
-                                .scrollTransition(.interactive, axis: .vertical) { content, phase in
-                                    content
-                                        .opacity(phase.isIdentity ? 1 : 0.35)
-                                        .scaleEffect(phase.isIdentity ? 1 : 0.92)
-                                }
-                        }
-                    }
+                    tabBar
+                        .reveal(revealed, delay: 0.12)
+                    sectionContent
                 }
                 .padding(.horizontal, 18)
                 .padding(.top, 8)
                 .padding(.bottom, player.current == nil ? 40 : 130)
                 .animation(.spring(response: 0.45, dampingFraction: 0.85), value: downloader.jobs.count)
                 .animation(.spring(response: 0.45, dampingFraction: 0.85), value: library.songs.count)
+                .animation(.spring(response: 0.45, dampingFraction: 0.85), value: library.favoriteIDs)
+                .animation(.spring(response: 0.45, dampingFraction: 0.85), value: library.playlists)
+                .confirmationDialog("Delete this playlist?", isPresented: deleteBinding, titleVisibility: .visible, presenting: deleting) { playlist in
+                    Button("Delete \"\(playlist.name)\"", role: .destructive) {
+                        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+                            if openPlaylistID == playlist.id {
+                                openPlaylistID = nil
+                            }
+                            library.deletePlaylist(playlist.id)
+                        }
+                        deleting = nil
+                    }
+                    Button("Cancel", role: .cancel) {
+                        deleting = nil
+                    }
+                } message: { _ in
+                    Text("Your songs stay in your library.")
+                }
             }
             .scrollDismissesKeyboard(.interactively)
             .scrollIndicators(.hidden)
+            .alert("New playlist", isPresented: $showNewPlaylist) {
+                TextField("Playlist name", text: $newPlaylistName)
+                Button("Create") {
+                    createPlaylist()
+                }
+                Button("Cancel", role: .cancel) {
+                    songForNewPlaylist = nil
+                }
+            } message: {
+                Text(songForNewPlaylist == nil ? "Give your playlist a name." : "The song will be added to it.")
+            }
+
+            if let toast {
+                Label(toast, systemImage: "checkmark.circle.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(Brand.red)
+                    .lineLimit(1)
+                    .padding(.horizontal, 18)
+                    .frame(height: 44)
+                    .background(Color.white, in: Capsule())
+                    .shadow(color: Color.black.opacity(0.3), radius: 14, x: 0, y: 8)
+                    .padding(.horizontal, 24)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.top, 6)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+                    .zIndex(3)
+            }
 
             if player.current != nil && !expanded {
                 MiniPlayer(namespace: playerSpace) {
@@ -135,6 +245,24 @@ struct ContentView: View {
                 .environmentObject(library)
                 .environmentObject(player)
                 .presentationDetents([.medium])
+                .presentationBackground(Brand.deep)
+        }
+        .sheet(isPresented: $showSearch) {
+            YouTubeSearchView(model: searchModel)
+                .environmentObject(library)
+                .environmentObject(player)
+                .environmentObject(downloader)
+                .presentationDragIndicator(.visible)
+                .presentationBackground(Brand.deep)
+        }
+        .sheet(item: $picking) { playlist in
+            PlaylistSongPicker(playlistID: playlist.id)
+                .environmentObject(library)
+                .presentationBackground(Brand.deep)
+        }
+        .sheet(item: $reordering) { playlist in
+            PlaylistReorderView(playlistID: playlist.id)
+                .environmentObject(library)
                 .presentationBackground(Brand.deep)
         }
         .fileImporter(isPresented: $showImporter, allowedContentTypes: [.audio, .mpeg4Movie], allowsMultipleSelection: true) { result in
@@ -181,6 +309,17 @@ struct ContentView: View {
                     .foregroundStyle(.white.opacity(0.75))
             }
             Spacer()
+            Button {
+                showSearch = true
+            } label: {
+                Image(systemName: "magnifyingglass")
+                    .font(.headline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .frame(width: 42, height: 42)
+                    .background(Color.white.opacity(0.15), in: Circle())
+                    .overlay(Circle().stroke(Color.white.opacity(0.2), lineWidth: 1))
+            }
+            .buttonStyle(PressableStyle())
             Menu {
                 Button {
                     player.playAll(library.songs, shuffled: false)
@@ -193,6 +332,11 @@ struct ContentView: View {
                     Label("Shuffle all", systemImage: "shuffle")
                 }
                 Divider()
+                Button {
+                    askNewPlaylist(for: nil)
+                } label: {
+                    Label("New playlist", systemImage: "music.note.list")
+                }
                 Button {
                     showImporter = true
                 } label: {
@@ -217,6 +361,40 @@ struct ContentView: View {
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.9))
                 .symbolEffect(.pulse, isActive: linkFocused)
+            Button {
+                linkFocused = false
+                showSearch = true
+            } label: {
+                HStack(spacing: 10) {
+                    Image(systemName: "magnifyingglass")
+                        .font(.headline.weight(.bold))
+                    Text("Search songs on YouTube")
+                        .fontWeight(.bold)
+                    Spacer()
+                    Image(systemName: "arrow.up.right")
+                        .font(.subheadline.weight(.bold))
+                        .opacity(0.7)
+                }
+                .font(.headline)
+                .foregroundStyle(Brand.red)
+                .padding(.horizontal, 18)
+                .frame(height: 52)
+                .background(Color.white, in: Capsule())
+                .shadow(color: Color.black.opacity(0.25), radius: 12, x: 0, y: 6)
+            }
+            .buttonStyle(PressableStyle(scale: 0.96))
+            HStack(spacing: 10) {
+                Rectangle()
+                    .fill(Color.white.opacity(0.2))
+                    .frame(height: 1)
+                Text("or paste a link")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .fixedSize()
+                Rectangle()
+                    .fill(Color.white.opacity(0.2))
+                    .frame(height: 1)
+            }
             HStack(spacing: 10) {
                 HStack(spacing: 8) {
                     Image(systemName: "link")
@@ -259,28 +437,29 @@ struct ContentView: View {
                 .buttonBorderShape(.circle)
                 .tint(Color.white.opacity(0.25))
             }
-            Button {
-                startDownload()
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "arrow.down.circle.fill")
-                    Text("Download")
-                        .fontWeight(.bold)
+            if !linkIsEmpty {
+                Button {
+                    startDownload()
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: "arrow.down.circle.fill")
+                        Text("Download")
+                            .fontWeight(.bold)
+                    }
+                    .font(.headline)
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 48)
+                    .background(Color.white.opacity(0.22), in: Capsule())
+                    .overlay(Capsule().stroke(Color.white.opacity(0.35), lineWidth: 1))
                 }
-                .font(.headline)
-                .foregroundStyle(Brand.red)
-                .frame(maxWidth: .infinity)
-                .frame(height: 50)
-                .background(Color.white, in: Capsule())
-                .shadow(color: Color.black.opacity(0.25), radius: 12, x: 0, y: 6)
+                .buttonStyle(PressableStyle(scale: 0.95))
+                .transition(.move(edge: .top).combined(with: .opacity))
             }
-            .buttonStyle(PressableStyle(scale: 0.95))
-            .disabled(linkIsEmpty)
-            .opacity(linkIsEmpty ? 0.6 : 1)
-            .animation(.easeInOut(duration: 0.2), value: linkIsEmpty)
         }
         .padding(16)
         .glassCard()
+        .animation(.spring(response: 0.4, dampingFraction: 0.8), value: linkIsEmpty)
     }
 
     private var downloadsSection: some View {
@@ -318,23 +497,108 @@ struct ContentView: View {
         .padding(.top, 4)
     }
 
-    private var songsHeader: some View {
+    private var tabBar: some View {
+        HStack(spacing: 4) {
+            ForEach(LibraryTab.allCases) { item in
+                let selected = tab == item
+                Button {
+                    selectTab(item)
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: item.icon)
+                            .symbolEffect(.bounce, value: selected)
+                        Text(item.title)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    .font(.footnote.weight(.bold))
+                    .foregroundStyle(selected ? Brand.red : Color.white)
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 40)
+                    .background {
+                        if selected {
+                            Capsule()
+                                .fill(Color.white)
+                                .matchedGeometryEffect(id: "tab", in: tabSpace)
+                                .shadow(color: Color.black.opacity(0.2), radius: 8, x: 0, y: 4)
+                        }
+                    }
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.94))
+            }
+        }
+        .padding(5)
+        .background(Color.black.opacity(0.2), in: Capsule())
+        .overlay(Capsule().stroke(Color.white.opacity(0.12), lineWidth: 1))
+        .sensoryFeedback(.selection, trigger: tab)
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private var sectionContent: some View {
+        switch tab {
+        case .songs:
+            let shown = filtered(library.songs)
+            listHeader(title: "YOUR SONGS", list: library.songs)
+                .reveal(revealed, delay: 0.16)
+            if library.songs.isEmpty {
+                emptyState
+                    .reveal(revealed, delay: 0.24)
+            } else {
+                rows(shown, playlist: nil)
+                if shown.isEmpty {
+                    noMatches
+                }
+            }
+        case .favorites:
+            let favorites = library.favoriteSongs
+            let shown = filtered(favorites)
+            listHeader(title: "FAVORITES", list: favorites)
+            if favorites.isEmpty {
+                favoritesEmpty
+                    .transition(.scale(scale: 0.95).combined(with: .opacity))
+            } else {
+                rows(shown, playlist: nil)
+                if shown.isEmpty {
+                    noMatches
+                }
+            }
+        case .playlists:
+            if let playlist = openPlaylist {
+                let list = library.songs(in: playlist)
+                playlistHeader(playlist, list: list)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+                if list.isEmpty {
+                    playlistEmpty(playlist)
+                        .transition(.opacity)
+                } else {
+                    rows(list, playlist: playlist)
+                }
+            } else {
+                playlistsSection
+                    .transition(.move(edge: .leading).combined(with: .opacity))
+            }
+        }
+    }
+
+    private func listHeader(title: String, list: [Song]) -> some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .bottom) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("YOUR SONGS")
+                    Text(title)
                         .font(.caption.weight(.bold))
                         .tracking(2)
                         .foregroundStyle(.white.opacity(0.75))
-                    Text(library.songs.count == 1 ? "1 song" : "\(library.songs.count) songs")
+                    Text(countText(list.count))
                         .font(.title3.weight(.bold))
                         .foregroundStyle(.white)
                         .contentTransition(.numericText())
                 }
                 Spacer()
-                if !library.songs.isEmpty {
+                if !list.isEmpty {
                     Button {
-                        player.playAll(library.songs, shuffled: false)
+                        player.playAll(list, shuffled: false)
                     } label: {
                         Image(systemName: "play.fill")
                             .font(.headline)
@@ -344,7 +608,7 @@ struct ContentView: View {
                     }
                     .buttonStyle(PressableStyle())
                     Button {
-                        player.playAll(library.songs, shuffled: true)
+                        player.playAll(list, shuffled: true)
                     } label: {
                         Image(systemName: "shuffle")
                             .font(.headline)
@@ -355,7 +619,7 @@ struct ContentView: View {
                     .buttonStyle(PressableStyle())
                 }
             }
-            if !library.songs.isEmpty {
+            if !list.isEmpty {
                 HStack(spacing: 8) {
                     Image(systemName: "magnifyingglass")
                         .foregroundStyle(.white.opacity(0.6))
@@ -377,7 +641,15 @@ struct ContentView: View {
                 .background(Color.black.opacity(0.18), in: Capsule())
             }
         }
-        .padding(.top, 8)
+        .padding(.top, 4)
+    }
+
+    private var noMatches: some View {
+        Text("No songs match \"\(search)\"")
+            .font(.subheadline.weight(.medium))
+            .foregroundStyle(.white.opacity(0.75))
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 20)
     }
 
     private var emptyState: some View {
@@ -393,8 +665,8 @@ struct ContentView: View {
                 .font(.title3.weight(.bold))
                 .foregroundStyle(.white)
             VStack(alignment: .leading, spacing: 10) {
-                Label("In YouTube tap Share → Copy link", systemImage: "1.circle.fill")
-                Label("Tap the paste button above", systemImage: "2.circle.fill")
+                Label("Tap Search songs on YouTube", systemImage: "1.circle.fill")
+                Label("Tap a song to download it", systemImage: "2.circle.fill")
                 Label("Enjoy it anywhere, even offline", systemImage: "3.circle.fill")
             }
             .font(.subheadline)
@@ -405,37 +677,459 @@ struct ContentView: View {
         .glassCard()
     }
 
-    private func songRow(_ song: Song) -> some View {
-        let isCurrent = player.current?.id == song.id
-        return SongRow(song: song, isCurrent: isCurrent, isPlaying: isCurrent && player.isPlaying)
-            .contentShape(Rectangle())
-            .onTapGesture {
-                withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
-                    player.play(song, in: filteredSongs)
+    private var favoritesEmpty: some View {
+        VStack(spacing: 14) {
+            ZStack {
+                PulseRings(active: true, spread: 0.8)
+                    .frame(width: 80, height: 80)
+                Image(systemName: "heart.fill")
+                    .font(.system(size: 38, weight: .bold))
+                    .symbolEffect(.pulse)
+            }
+            .padding(.top, 10)
+            Text("No favorites yet")
+                .font(.title3.weight(.bold))
+            Text("Tap the heart next to any song to add it here.")
+                .font(.subheadline)
+                .foregroundStyle(.white.opacity(0.8))
+                .multilineTextAlignment(.center)
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .glassCard()
+    }
+
+    private var playlistsSection: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(alignment: .bottom) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("PLAYLISTS")
+                        .font(.caption.weight(.bold))
+                        .tracking(2)
+                        .foregroundStyle(.white.opacity(0.75))
+                    Text(library.playlists.count == 1 ? "1 playlist" : "\(library.playlists.count) playlists")
+                        .font(.title3.weight(.bold))
+                        .foregroundStyle(.white)
+                        .contentTransition(.numericText())
+                }
+                Spacer()
+                Button {
+                    askNewPlaylist(for: nil)
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(Brand.red)
+                        .frame(width: 44, height: 44)
+                        .background(Color.white, in: Circle())
+                }
+                .buttonStyle(PressableStyle())
+            }
+            if library.playlists.isEmpty {
+                VStack(spacing: 14) {
+                    ZStack {
+                        PulseRings(active: true, spread: 0.8)
+                            .frame(width: 80, height: 80)
+                        Image(systemName: "music.note.list")
+                            .font(.system(size: 34, weight: .bold))
+                    }
+                    .padding(.top, 10)
+                    Text("No playlists yet")
+                        .font(.title3.weight(.bold))
+                    Text("Make playlists for the gym, the car or sleep.")
+                        .font(.subheadline)
+                        .foregroundStyle(.white.opacity(0.8))
+                        .multilineTextAlignment(.center)
+                    Button {
+                        askNewPlaylist(for: nil)
+                    } label: {
+                        Label("New playlist", systemImage: "plus")
+                            .font(.subheadline.weight(.bold))
+                            .foregroundStyle(Brand.red)
+                            .padding(.horizontal, 20)
+                            .frame(height: 44)
+                            .background(Color.white, in: Capsule())
+                    }
+                    .buttonStyle(PressableStyle())
+                }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity)
+                .padding(24)
+                .glassCard()
+            } else {
+                LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible(), spacing: 14)], spacing: 14) {
+                    ForEach(library.playlists) { playlist in
+                        let songs = library.songs(in: playlist)
+                        let playingHere = player.isPlaying && songs.contains { $0.id == player.current?.id }
+                        PlaylistCard(playlist: playlist, songs: songs, isPlaying: playingHere)
+                            .onTapGesture {
+                                open(playlist)
+                            }
+                            .contextMenu {
+                                Button {
+                                    player.playAll(songs, shuffled: false)
+                                } label: {
+                                    Label("Play", systemImage: "play.fill")
+                                }
+                                .disabled(songs.isEmpty)
+                                Button {
+                                    player.playAll(songs, shuffled: true)
+                                } label: {
+                                    Label("Shuffle", systemImage: "shuffle")
+                                }
+                                .disabled(songs.isEmpty)
+                                Button {
+                                    picking = playlist
+                                } label: {
+                                    Label("Add songs", systemImage: "plus")
+                                }
+                                Button {
+                                    startRename(playlist)
+                                } label: {
+                                    Label("Rename", systemImage: "pencil")
+                                }
+                                Divider()
+                                Button(role: .destructive) {
+                                    deleting = playlist
+                                } label: {
+                                    Label("Delete playlist", systemImage: "trash")
+                                }
+                            }
+                            .transition(.scale(scale: 0.85).combined(with: .opacity))
+                    }
                 }
             }
-            .contextMenu {
+        }
+        .padding(.top, 4)
+        .alert("Rename playlist", isPresented: renameBinding) {
+            TextField("Playlist name", text: $renameText)
+            Button("Save") {
+                if let renaming {
+                    library.renamePlaylist(renaming.id, to: renameText)
+                }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) {
+                renaming = nil
+            }
+        }
+    }
+
+    private func playlistHeader(_ playlist: Playlist, list: [Song]) -> some View {
+        let total = list.reduce(0.0) { $0 + $1.duration }
+        let summary = total > 0 ? "\(countText(list.count)) · \(formatLongTime(total))" : countText(list.count)
+        return VStack(alignment: .leading, spacing: 16) {
+            HStack {
                 Button {
-                    player.play(song, in: filteredSongs)
+                    closePlaylist()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "chevron.left")
+                        Text("Playlists")
+                    }
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 14)
+                    .frame(height: 38)
+                    .background(Color.white.opacity(0.15), in: Capsule())
+                }
+                .buttonStyle(PressableStyle())
+                Spacer()
+                Menu {
+                    Button {
+                        picking = playlist
+                    } label: {
+                        Label("Add songs", systemImage: "plus")
+                    }
+                    Button {
+                        reordering = playlist
+                    } label: {
+                        Label("Change order", systemImage: "arrow.up.arrow.down")
+                    }
+                    .disabled(list.count < 2)
+                    Button {
+                        startRename(playlist)
+                    } label: {
+                        Label("Rename", systemImage: "pencil")
+                    }
+                    Divider()
+                    Button(role: .destructive) {
+                        deleting = playlist
+                    } label: {
+                        Label("Delete playlist", systemImage: "trash")
+                    }
+                } label: {
+                    Image(systemName: "ellipsis")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 38, height: 38)
+                        .background(Color.white.opacity(0.15), in: Circle())
+                }
+            }
+            HStack(alignment: .center, spacing: 16) {
+                PlaylistCover(songs: Array(list.prefix(4)), corner: 22)
+                    .frame(width: 124, height: 124)
+                    .shadow(color: Color.black.opacity(0.35), radius: 16, x: 0, y: 8)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("PLAYLIST")
+                        .font(.caption2.weight(.bold))
+                        .tracking(2)
+                        .foregroundStyle(.white.opacity(0.7))
+                    Text(playlist.name)
+                        .font(.title2.weight(.heavy))
+                        .foregroundStyle(.white)
+                        .lineLimit(2)
+                    Text(summary)
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(.white.opacity(0.75))
+                        .contentTransition(.numericText())
+                }
+            }
+            HStack(spacing: 10) {
+                Button {
+                    player.playAll(list, shuffled: false)
                 } label: {
                     Label("Play", systemImage: "play.fill")
+                        .font(.headline)
+                        .foregroundStyle(Brand.red)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Color.white, in: Capsule())
+                        .shadow(color: Color.black.opacity(0.25), radius: 10, x: 0, y: 5)
+                }
+                .buttonStyle(PressableStyle(scale: 0.95))
+                .disabled(list.isEmpty)
+                .opacity(list.isEmpty ? 0.6 : 1)
+                Button {
+                    player.playAll(list, shuffled: true)
+                } label: {
+                    Label("Shuffle", systemImage: "shuffle")
+                        .font(.headline)
+                        .foregroundStyle(.white)
+                        .frame(maxWidth: .infinity)
+                        .frame(height: 48)
+                        .background(Color.white.opacity(0.18), in: Capsule())
+                }
+                .buttonStyle(PressableStyle(scale: 0.95))
+                .disabled(list.isEmpty)
+                .opacity(list.isEmpty ? 0.6 : 1)
+                Button {
+                    picking = playlist
+                } label: {
+                    Image(systemName: "plus")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .background(Color.white.opacity(0.18), in: Circle())
+                }
+                .buttonStyle(PressableStyle())
+            }
+        }
+        .padding(.top, 4)
+        .alert("Rename playlist", isPresented: renameBinding) {
+            TextField("Playlist name", text: $renameText)
+            Button("Save") {
+                if let renaming {
+                    library.renamePlaylist(renaming.id, to: renameText)
+                }
+                renaming = nil
+            }
+            Button("Cancel", role: .cancel) {
+                renaming = nil
+            }
+        }
+    }
+
+    private func playlistEmpty(_ playlist: Playlist) -> some View {
+        VStack(spacing: 12) {
+            Image(systemName: "music.note.list")
+                .font(.system(size: 36, weight: .bold))
+                .symbolEffect(.pulse)
+            Text("This playlist is empty")
+                .font(.headline)
+            Button {
+                picking = playlist
+            } label: {
+                Label("Add songs", systemImage: "plus")
+                    .font(.subheadline.weight(.bold))
+                    .foregroundStyle(Brand.red)
+                    .padding(.horizontal, 20)
+                    .frame(height: 44)
+                    .background(Color.white, in: Capsule())
+            }
+            .buttonStyle(PressableStyle())
+        }
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .padding(24)
+        .glassCard()
+    }
+
+    private func rows(_ list: [Song], playlist: Playlist?) -> some View {
+        ForEach(Array(list.enumerated()), id: \.element.id) { index, song in
+            songRow(song, in: list, playlist: playlist)
+                .reveal(revealed, delay: 0.2 + min(Double(index), 10) * 0.05)
+                .scrollTransition(.interactive, axis: .vertical) { content, phase in
+                    content
+                        .opacity(phase.isIdentity ? 1 : 0.35)
+                        .scaleEffect(phase.isIdentity ? 1 : 0.92)
+                }
+                .transition(.asymmetric(
+                    insertion: .opacity.combined(with: .scale(scale: 0.96)),
+                    removal: .opacity.combined(with: .move(edge: .leading))
+                ))
+        }
+    }
+
+    private func songRow(_ song: Song, in list: [Song], playlist: Playlist?) -> some View {
+        let isCurrent = player.current?.id == song.id
+        let isFavorite = library.isFavorite(song)
+        return SongRow(song: song, isCurrent: isCurrent, isPlaying: isCurrent && player.isPlaying, isFavorite: isFavorite) {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                library.toggleFavorite(song)
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture {
+            withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                player.play(song, in: list)
+            }
+        }
+        .contextMenu {
+            Button {
+                player.play(song, in: list)
+            } label: {
+                Label("Play", systemImage: "play.fill")
+            }
+            Button {
+                withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+                    library.toggleFavorite(song)
+                }
+            } label: {
+                Label(isFavorite ? "Remove from Favorites" : "Add to Favorites", systemImage: isFavorite ? "heart.slash" : "heart")
+            }
+            Menu {
+                ForEach(library.playlists) { item in
+                    let added = item.songIDs.contains(song.id)
+                    Button {
+                        addToPlaylist(song, item)
+                    } label: {
+                        Label(item.name, systemImage: added ? "checkmark" : "music.note.list")
+                    }
+                    .disabled(added)
+                }
+                if !library.playlists.isEmpty {
+                    Divider()
                 }
                 Button {
-                    editing = song
+                    askNewPlaylist(for: song)
                 } label: {
-                    Label("Edit title and artist", systemImage: "pencil")
+                    Label("New playlist…", systemImage: "plus")
                 }
-                ShareLink(item: Storage.songURL(song)) {
-                    Label("Share file", systemImage: "square.and.arrow.up")
-                }
-                Divider()
+            } label: {
+                Label("Add to playlist", systemImage: "text.badge.plus")
+            }
+            if let playlist {
                 Button(role: .destructive) {
-                    delete(song)
+                    withAnimation(.spring(response: 0.4, dampingFraction: 0.85)) {
+                        library.remove(song, fromPlaylist: playlist.id)
+                    }
                 } label: {
-                    Label("Delete", systemImage: "trash")
+                    Label("Remove from this playlist", systemImage: "minus.circle")
                 }
             }
-            .sensoryFeedback(.selection, trigger: isCurrent)
+            Button {
+                editing = song
+            } label: {
+                Label("Edit title and artist", systemImage: "pencil")
+            }
+            ShareLink(item: Storage.songURL(song)) {
+                Label("Share file", systemImage: "square.and.arrow.up")
+            }
+            Divider()
+            Button(role: .destructive) {
+                delete(song)
+            } label: {
+                Label("Delete from My Music", systemImage: "trash")
+            }
+        }
+        .sensoryFeedback(.selection, trigger: isCurrent)
+    }
+
+    private func selectTab(_ item: LibraryTab) {
+        withAnimation(.spring(response: 0.42, dampingFraction: 0.82)) {
+            if tab == item {
+                openPlaylistID = nil
+            } else {
+                tab = item
+            }
+        }
+    }
+
+    private func open(_ playlist: Playlist) {
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            openPlaylistID = playlist.id
+        }
+    }
+
+    private func closePlaylist() {
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            openPlaylistID = nil
+        }
+    }
+
+    private func askNewPlaylist(for song: Song?) {
+        songForNewPlaylist = song
+        newPlaylistName = ""
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            showNewPlaylist = true
+        }
+    }
+
+    private func createPlaylist() {
+        let song = songForNewPlaylist
+        let playlist = library.createPlaylist(named: newPlaylistName, with: song.map { [$0.id] } ?? [])
+        songForNewPlaylist = nil
+        newPlaylistName = ""
+        if song != nil {
+            showToast("Added to \(playlist.name)")
+            return
+        }
+        withAnimation(.spring(response: 0.45, dampingFraction: 0.85)) {
+            tab = .playlists
+            openPlaylistID = playlist.id
+        }
+        if !library.songs.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                picking = playlist
+            }
+        }
+    }
+
+    private func startRename(_ playlist: Playlist) {
+        renameText = playlist.name
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            renaming = playlist
+        }
+    }
+
+    private func addToPlaylist(_ song: Song, _ playlist: Playlist) {
+        library.add(song, toPlaylist: playlist.id)
+        showToast("Added to \(playlist.name)")
+    }
+
+    private func showToast(_ text: String) {
+        toastToken += 1
+        let token = toastToken
+        withAnimation(.spring(response: 0.4, dampingFraction: 0.8)) {
+            toast = text
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+            guard token == toastToken else { return }
+            withAnimation(.easeInOut(duration: 0.3)) {
+                toast = nil
+            }
+        }
     }
 
     private func openPlayer() {
@@ -504,9 +1198,11 @@ struct SongRow: View {
     let song: Song
     let isCurrent: Bool
     let isPlaying: Bool
+    let isFavorite: Bool
+    let onFavorite: () -> Void
 
     var body: some View {
-        HStack(spacing: 14) {
+        HStack(spacing: 12) {
             ArtworkView(song: song, size: 56)
                 .overlay {
                     if isCurrent {
@@ -528,14 +1224,28 @@ struct SongRow: View {
                     .foregroundStyle(.white.opacity(0.65))
                     .lineLimit(1)
             }
-            Spacer(minLength: 8)
+            Spacer(minLength: 6)
             if song.duration > 0 {
                 Text(formatTime(song.duration))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.white.opacity(0.55))
             }
+            Button(action: onFavorite) {
+                Image(systemName: isFavorite ? "heart.fill" : "heart")
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(isFavorite ? Color.white : Color.white.opacity(0.45))
+                    .contentTransition(.symbolEffect(.replace))
+                    .symbolEffect(.bounce, value: isFavorite)
+                    .shadow(color: isFavorite ? Brand.glow : Color.clear, radius: 6)
+                    .frame(width: 36, height: 40)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PressableStyle(scale: 0.8))
+            .sensoryFeedback(.impact(weight: .light), trigger: isFavorite)
         }
-        .padding(10)
+        .padding(.vertical, 10)
+        .padding(.leading, 10)
+        .padding(.trailing, 4)
         .glassCard(cornerRadius: 20, highlighted: isCurrent)
         .shadow(color: isCurrent ? Brand.glow.opacity(0.55) : Color.clear, radius: 16, x: 0, y: 6)
         .scaleEffect(isCurrent ? 1.02 : 1)

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct NowPlayingView: View {
     @EnvironmentObject private var player: Player
+    @EnvironmentObject private var library: Library
     let namespace: Namespace.ID
     let onClose: () -> Void
 
@@ -10,9 +11,15 @@ struct NowPlayingView: View {
     @State private var showControls = false
     @State private var previousTaps = 0
     @State private var nextTaps = 0
+    @State private var addedTaps = 0
 
     private var shownTime: Double {
         scrub ?? player.currentTime
+    }
+
+    private var isFavorite: Bool {
+        guard let song = player.current else { return false }
+        return library.isFavorite(song)
     }
 
     var body: some View {
@@ -120,22 +127,26 @@ struct NowPlayingView: View {
             Spacer(minLength: 16)
 
             VStack(spacing: 18) {
-                VStack(spacing: 6) {
-                    Text(player.current?.title ?? "")
-                        .font(.title2.weight(.bold))
-                        .multilineTextAlignment(.center)
-                        .lineLimit(2)
-                    Text(player.current?.artist ?? "")
-                        .font(.body.weight(.medium))
-                        .foregroundStyle(.white.opacity(0.7))
-                        .lineLimit(1)
+                HStack(spacing: 10) {
+                    playlistMenu
+                    VStack(spacing: 6) {
+                        Text(player.current?.title ?? "")
+                            .font(.title2.weight(.bold))
+                            .multilineTextAlignment(.center)
+                            .lineLimit(2)
+                        Text(player.current?.artist ?? "")
+                            .font(.body.weight(.medium))
+                            .foregroundStyle(.white.opacity(0.7))
+                            .lineLimit(1)
+                    }
+                    .id(player.current?.id)
+                    .transition(.asymmetric(
+                        insertion: .push(from: .trailing),
+                        removal: .push(from: .leading)
+                    ))
+                    .frame(maxWidth: .infinity)
+                    favoriteButton
                 }
-                .id(player.current?.id)
-                .transition(.asymmetric(
-                    insertion: .push(from: .trailing),
-                    removal: .push(from: .leading)
-                ))
-                .frame(maxWidth: .infinity)
 
                 WaveVisualizer(active: player.isPlaying)
 
@@ -166,6 +177,67 @@ struct NowPlayingView: View {
         .foregroundStyle(.white)
         .padding(.horizontal, 26)
         .animation(.spring(response: 0.5, dampingFraction: 0.85), value: player.current?.id)
+    }
+
+    private var favoriteButton: some View {
+        Button {
+            guard let song = player.current else { return }
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.6)) {
+                library.toggleFavorite(song)
+            }
+        } label: {
+            Image(systemName: isFavorite ? "heart.fill" : "heart")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .contentTransition(.symbolEffect(.replace))
+                .symbolEffect(.bounce, value: isFavorite)
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(isFavorite ? 0.28 : 0.12), in: Circle())
+                .shadow(color: isFavorite ? Brand.glow.opacity(0.8) : Color.clear, radius: 10)
+        }
+        .buttonStyle(PressableStyle())
+        .sensoryFeedback(.impact(weight: .light), trigger: isFavorite)
+    }
+
+    private var playlistMenu: some View {
+        Menu {
+            if let song = player.current {
+                ForEach(library.playlists) { playlist in
+                    Button {
+                        if library.contains(song, inPlaylist: playlist.id) {
+                            library.remove(song, fromPlaylist: playlist.id)
+                        } else {
+                            library.add(song, toPlaylist: playlist.id)
+                            addedTaps += 1
+                        }
+                    } label: {
+                        if library.contains(song, inPlaylist: playlist.id) {
+                            Label(playlist.name, systemImage: "checkmark")
+                        } else {
+                            Text(playlist.name)
+                        }
+                    }
+                }
+                if !library.playlists.isEmpty {
+                    Divider()
+                }
+                Button {
+                    library.createPlaylist(named: "", with: [song.id])
+                    addedTaps += 1
+                } label: {
+                    Label("New playlist with this song", systemImage: "plus")
+                }
+            }
+        } label: {
+            Image(systemName: "text.badge.plus")
+                .font(.title3.weight(.semibold))
+                .foregroundStyle(.white)
+                .symbolEffect(.bounce, value: addedTaps)
+                .frame(width: 44, height: 44)
+                .background(Color.white.opacity(0.12), in: Circle())
+        }
+        .tint(.white)
+        .sensoryFeedback(.success, trigger: addedTaps)
     }
 
     private var controls: some View {

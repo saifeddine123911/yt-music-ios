@@ -12,11 +12,20 @@ struct Song: Identifiable, Codable, Hashable {
     var sourceURL: String?
 }
 
+struct Playlist: Identifiable, Codable, Hashable {
+    var id: String
+    var name: String
+    var songIDs: [String]
+    var createdAt: Date
+}
+
 enum Storage {
     static let songsDir: URL = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
     static let supportDir: URL = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("YTMusicApp", isDirectory: true)
     static let artworkDir: URL = supportDir.appendingPathComponent("Artwork", isDirectory: true)
     static let libraryFile: URL = supportDir.appendingPathComponent("library.json")
+    static let favoritesFile: URL = supportDir.appendingPathComponent("favorites.json")
+    static let playlistsFile: URL = supportDir.appendingPathComponent("playlists.json")
 
     static func prepare() {
         try? FileManager.default.createDirectory(at: artworkDir, withIntermediateDirectories: true)
@@ -91,4 +100,13 @@ func formatTime(_ seconds: Double) -> String {
     guard seconds.isFinite, seconds > 0 else { return "0:00" }
     let total = Int(seconds.rounded())
     return String(format: "%d:%02d", total / 60, total % 60)
+}
+
+func formatLongTime(_ seconds: Double) -> String {
+    guard seconds.isFinite, seconds > 0 else { return "0 min" }
+    let minutes = max(1, Int((seconds / 60).rounded()))
+    if minutes < 60 {
+        return "\(minutes) min"
+    }
+    return "\(minutes / 60) h \(minutes % 60) min"
 }

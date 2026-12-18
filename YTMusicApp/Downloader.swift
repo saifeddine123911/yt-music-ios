@@ -67,7 +67,7 @@ final class Downloader: ObservableObject {
         self.library = library
     }
 
-    func enqueue(_ text: String) -> String? {
+    func enqueue(_ text: String, title: String? = nil) -> String? {
         let link = Self.firstLink(in: text) ?? text
         guard let videoID = Self.videoID(from: link) else {
             return "That doesn't look like a YouTube link."
@@ -79,7 +79,7 @@ final class Downloader: ObservableObject {
             return "This song is already downloading."
         }
         jobs.removeAll { $0.videoID == videoID }
-        jobs.insert(DownloadJob(videoID: videoID, title: "Getting song info…"), at: 0)
+        jobs.insert(DownloadJob(videoID: videoID, title: title ?? "Getting song info…"), at: 0)
         runQueue()
         return nil
     }

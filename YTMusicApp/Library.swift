@@ -12,6 +12,8 @@ struct AudioMetadata {
 @MainActor
 final class Library: ObservableObject {
     @Published private(set) var songs: [Song] = []
+    @Published private(set) var favoriteIDs: Set<String> = []
+    @Published private(set) var playlists: [Playlist] = []
 
     static let audioExtensions: Set<String> = ["m4a", "mp3", "mp4", "aac", "wav", "aif", "aiff", "caf"]
 
@@ -20,9 +22,100 @@ final class Library: ObservableObject {
     init() {
         Storage.prepare()
         load()
+        loadCollections()
         Task {
             await repairDownloadedSongs()
         }
+    }
+
+    var favoriteSongs: [Song] {
+        songs.filter { favoriteIDs.contains($0.id) }
+    }
+
+    func isFavorite(_ song: Song) -> Bool {
+        favoriteIDs.contains(song.id)
+    }
+
+    func toggleFavorite(_ song: Song) {
+        if favoriteIDs.contains(song.id) {
+            favoriteIDs.remove(song.id)
+        } else {
+            favoriteIDs.insert(song.id)
+        }
+        saveFavorites()
+    }
+
+    func playlist(id: String) -> Playlist? {
+        playlists.first { $0.id == id }
+    }
+
+    func songs(in playlist: Playlist) -> [Song] {
+        let lookup = Dictionary(songs.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return playlist.songIDs.compactMap { lookup[$0] }
+    }
+
+    func contains(_ song: Song, inPlaylist id: String) -> Bool {
+        playlist(id: id)?.songIDs.contains(song.id) ?? false
+    }
+
+    @discardableResult
+    func createPlaylist(named name: String, with songIDs: [String] = []) -> Playlist {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        var unique: [String] = []
+        for id in songIDs where !unique.contains(id) {
+            unique.append(id)
+        }
+        let playlist = Playlist(
+            id: UUID().uuidString,
+            name: trimmed.isEmpty ? "Playlist \(playlists.count + 1)" : String(trimmed.prefix(60)),
+            songIDs: unique,
+            createdAt: Date()
+        )
+        playlists.insert(playlist, at: 0)
+        savePlaylists()
+        return playlist
+    }
+
+    func renamePlaylist(_ id: String, to name: String) {
+        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[index].name = String(trimmed.prefix(60))
+        savePlaylists()
+    }
+
+    func deletePlaylist(_ id: String) {
+        playlists.removeAll { $0.id == id }
+        savePlaylists()
+    }
+
+    func add(_ song: Song, toPlaylist id: String) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }),
+              !playlists[index].songIDs.contains(song.id) else { return }
+        playlists[index].songIDs.append(song.id)
+        savePlaylists()
+    }
+
+    func remove(_ song: Song, fromPlaylist id: String) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[index].songIDs.removeAll { $0 == song.id }
+        savePlaylists()
+    }
+
+    func setSongs(_ selected: Set<String>, forPlaylist id: String) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        var ordered = playlists[index].songIDs.filter { selected.contains($0) }
+        let existing = Set(ordered)
+        for song in songs where selected.contains(song.id) && !existing.contains(song.id) {
+            ordered.append(song.id)
+        }
+        playlists[index].songIDs = ordered
+        savePlaylists()
+    }
+
+    func reorderPlaylist(_ id: String, order: [String]) {
+        guard let index = playlists.firstIndex(where: { $0.id == id }) else { return }
+        playlists[index].songIDs = order
+        savePlaylists()
     }
 
     func repairDownloadedSongs() async {
@@ -84,6 +177,15 @@ final class Library: ObservableObject {
         ArtworkCache.shared.remove(song)
         songs.removeAll { $0.id == song.id }
         save()
+        if favoriteIDs.remove(song.id) != nil {
+            saveFavorites()
+        }
+        if playlists.contains(where: { $0.songIDs.contains(song.id) }) {
+            for index in playlists.indices {
+                playlists[index].songIDs.removeAll { $0 == song.id }
+            }
+            savePlaylists()
+        }
     }
 
     func update(_ song: Song, title: String, artist: String) {
@@ -203,5 +305,26 @@ final class Library: ObservableObject {
     private func save() {
         guard let data = try? JSONEncoder().encode(songs) else { return }
         try? data.write(to: Storage.libraryFile, options: .atomic)
+    }
+
+    private func loadCollections() {
+        if let data = try? Data(contentsOf: Storage.favoritesFile),
+           let ids = try? JSONDecoder().decode([String].self, from: data) {
+            favoriteIDs = Set(ids)
+        }
+        if let data = try? Data(contentsOf: Storage.playlistsFile),
+           let decoded = try? JSONDecoder().decode([Playlist].self, from: data) {
+            playlists = decoded
+        }
+    }
+
+    private func saveFavorites() {
+        guard let data = try? JSONEncoder().encode(favoriteIDs.sorted()) else { return }
+        try? data.write(to: Storage.favoritesFile, options: .atomic)
+    }
+
+    private func savePlaylists() {
+        guard let data = try? JSONEncoder().encode(playlists) else { return }
+        try? data.write(to: Storage.playlistsFile, options: .atomic)
     }
 }
