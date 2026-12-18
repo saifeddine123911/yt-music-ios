@@ -220,12 +220,15 @@ final class Player: ObservableObject {
             let seconds = time.seconds
             currentTime = seconds.isFinite ? seconds : 0
         }
-        if duration <= 0, let item = player.currentItem {
+        if let item = player.currentItem, item.status == .readyToPlay {
             let seconds = item.duration.seconds
-            if seconds.isFinite && seconds > 0 {
+            if seconds.isFinite && seconds > 0 && abs(seconds - duration) > 1 {
                 duration = seconds
                 updateNowPlaying()
             }
+        }
+        if isPlaying, duration > 0, currentTime > duration + 2 {
+            itemEnded()
         }
     }
 

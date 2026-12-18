@@ -151,11 +151,18 @@ final class Downloader: ObservableObject {
                 $0.state = .finishing
                 $0.progress = 1
             }
-            let fileName = Storage.uniqueFileName(base: "\(names.artist) - \(names.title)", ext: ext)
+            var finalFile = temp
+            var finalExt = ext
+            if let fixed = await AudioFixer.remux(temp) {
+                try? FileManager.default.removeItem(at: temp)
+                finalFile = fixed
+                finalExt = "m4a"
+            }
+            let fileName = Storage.uniqueFileName(base: "\(names.artist) - \(names.title)", ext: finalExt)
             let destination = Storage.songsDir.appendingPathComponent(fileName)
-            try FileManager.default.moveItem(at: temp, to: destination)
+            try FileManager.default.moveItem(at: finalFile, to: destination)
             let artwork = await Self.saveArtwork(videoID: videoID)
-            let duration = await Library.duration(of: destination)
+            let duration = await AudioFixer.duration(of: destination)
             let song = Song(
                 id: videoID,
                 title: names.title,

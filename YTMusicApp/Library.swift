@@ -15,9 +15,52 @@ final class Library: ObservableObject {
 
     static let audioExtensions: Set<String> = ["m4a", "mp3", "mp4", "aac", "wav", "aif", "aiff", "caf"]
 
+    private var isRepairing = false
+
     init() {
         Storage.prepare()
         load()
+        Task {
+            await repairDownloadedSongs()
+        }
+    }
+
+    func repairDownloadedSongs() async {
+        let key = "audioRepairDone.v1"
+        guard !isRepairing, !UserDefaults.standard.bool(forKey: key) else { return }
+        isRepairing = true
+        defer { isRepairing = false }
+        let manager = FileManager.default
+        for song in songs where song.sourceURL != nil {
+            let original = Storage.songURL(song)
+            guard manager.fileExists(atPath: original.path),
+                  let fixed = await AudioFixer.remux(original) else { continue }
+            var newName = song.fileName
+            if original.pathExtension.lowercased() != "m4a" {
+                newName = Storage.uniqueFileName(base: original.deletingPathExtension().lastPathComponent, ext: "m4a")
+            }
+            let destination = Storage.songsDir.appendingPathComponent(newName)
+            do {
+                if newName == song.fileName {
+                    _ = try manager.replaceItemAt(original, withItemAt: fixed)
+                } else {
+                    try manager.moveItem(at: fixed, to: destination)
+                    try? manager.removeItem(at: original)
+                }
+            } catch {
+                try? manager.removeItem(at: fixed)
+                continue
+            }
+            let seconds = await AudioFixer.duration(of: destination)
+            if let index = songs.firstIndex(where: { $0.id == song.id }) {
+                songs[index].fileName = newName
+                if seconds > 0 {
+                    songs[index].duration = seconds
+                }
+            }
+        }
+        save()
+        UserDefaults.standard.set(true, forKey: key)
     }
 
     func reload() {
